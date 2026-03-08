@@ -7,6 +7,9 @@ import numpy as np
 from pathlib import Path
 import sys
 import time
+import logging
+import json
+from datetime import datetime
 
 # Add src to path
 sys.path.append(str(Path(__file__).parent))
@@ -23,11 +26,12 @@ from pipeline.quality import ClipQualityFilter
 class ViralClipExtractor:
     """Main pipeline for extracting viral clips from videos"""
     
-    def __init__(self, window_size=0.5, sample_rate=1.0):
+    def __init__(self, window_size=0.5, sample_rate=1.0, log_file='outputs/visual_features.log'):
         """
         Args:
             window_size: Audio analysis window size (seconds)
             sample_rate: Visual analysis sample rate (frames per second)
+            log_file: Path to log file for visual features (default: outputs/visual_features.log)
         """
         self.audio_extractor = AudioFeatureExtractor()
         self.visual_extractor = VisualFeatureExtractor(sample_rate=sample_rate)
@@ -38,6 +42,118 @@ class ViralClipExtractor:
         
         self.window_size = window_size
         self.sample_rate = sample_rate
+        
+        # Ensure outputs directory exists
+        log_path = Path(log_file)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        self.log_file = str(log_path)
+        
+        # Setup logger
+        self.logger = self._setup_logger(self.log_file)
+    
+    def _setup_logger(self, log_file):
+        """Configure logger for visual features"""
+        logger = logging.getLogger('ViralClipExtractor')
+        logger.setLevel(logging.DEBUG)
+        
+        # Clear existing handlers
+        for handler in logger.handlers[:]:
+            logger.removeHandler(handler)
+        
+        # File handler
+        fh = logging.FileHandler(log_file, mode='w', encoding='utf-8')
+        fh.setLevel(logging.DEBUG)
+        
+        # Console handler
+        ch = logging.StreamHandler()
+        ch.setLevel(logging.INFO)
+        
+        # Formatter
+        formatter = logging.Formatter(
+            '%(asctime)s - %(levelname)s - %(message)s',
+            datefmt='%Y-%m-%d %H:%M:%S'
+        )
+        
+        fh.setFormatter(formatter)
+        ch.setFormatter(formatter)
+        
+        logger.addHandler(fh)
+        logger.addHandler(ch)
+        
+        return logger
+    
+    def _log_visual_features(self, visual_features, video_path):
+        """Log extracted visual features to file"""
+        self.logger.info('=' * 80)
+        self.logger.info('VISUAL FEATURES EXTRACTION LOG')
+        self.logger.info('=' * 80)
+        self.logger.info(f'Timestamp: {datetime.now().isoformat()}')
+        self.logger.info(f'Video Path: {video_path}')
+        self.logger.info('')
+        
+        # Video info
+        self.logger.info('VIDEO METADATA')
+        self.logger.info('-' * 80)
+        info = visual_features.get('video_info', {})
+        self.logger.info(f'  FPS: {info.get("fps", "N/A")}')
+        self.logger.info(f'  Resolution: {info.get("width")}x{info.get("height")}')
+        self.logger.info(f'  Duration: {info.get("duration", 0):.2f} seconds')
+        self.logger.info('')
+        
+        # Scene changes
+        self.logger.info('SCENE CHANGE DETECTION')
+        self.logger.info('-' * 80)
+        scene_count = visual_features.get('scene_change_count', 0)
+        self.logger.info(f'  Total scene changes: {scene_count}')
+        self.logger.info('')
+        
+        # Motion analysis
+        self.logger.info('MOTION INTENSITY ANALYSIS')
+        self.logger.info('-' * 80)
+        self.logger.info(f'  Mean: {visual_features.get("motion_mean", 0):.6f}')
+        self.logger.info(f'  Std Dev: {visual_features.get("motion_std", 0):.6f}')
+        self.logger.info('')
+        
+        # Brightness analysis
+        self.logger.info('BRIGHTNESS VARIANCE ANALYSIS')
+        self.logger.info('-' * 80)
+        self.logger.info(f'  Variance: {visual_features.get("brightness_variance", 0):.2f}')
+        self.logger.info('')
+        
+        # Face detection
+        self.logger.info('FACE DETECTION')
+        self.logger.info('-' * 80)
+        face_ratio = visual_features.get('face_presence_ratio', 0) * 100
+        self.logger.info(f'  Face presence ratio: {face_ratio:.2f}%')
+        self.logger.info('')
+        
+        # Visual saliency
+        self.logger.info('VISUAL SALIENCY (Viral Interest Score)')
+        self.logger.info('-' * 80)
+        saliency = np.array(visual_features.get('visual_saliency', []))
+        if len(saliency) > 0:
+            self.logger.info(f'  Mean saliency: {np.mean(saliency):.6f}')
+            self.logger.info(f'  Max saliency: {np.max(saliency):.6f}')
+            self.logger.info(f'  Min saliency: {np.min(saliency):.6f}')
+            
+            # Find top moments
+            top_indices = np.argsort(saliency)[-5:][::-1]
+            timestamps = np.array(visual_features.get('timestamps', []))
+            self.logger.info('')
+            self.logger.info('  TOP 5 MOST SALIENT MOMENTS:')
+            for rank, idx in enumerate(top_indices, 1):
+                if idx < len(timestamps):
+                    self.logger.info(f'    #{rank}: {timestamps[idx]:.2f}s (saliency={saliency[idx]:.4f})')
+        
+        self.logger.info('')
+        self.logger.info('=' * 80)
+        self.logger.info('✓ VISUAL FEATURES SUCCESSFULLY EXTRACTED AND LOGGED')
+        self.logger.info('=' * 80)
+        self.logger.info('')
+        self.log_file = log_file
+        
+        # Setup logger
+        self.logger = self._setup_logger(log_file)
     
     def generate_candidate_segments(self, duration, target_duration=60, overlap=0.5):
         """
@@ -97,6 +213,9 @@ class ViralClipExtractor:
         
         update_progress("Extracting visual features", 0.3)
         visual_features = self.visual_extractor.extract_all_features(video_path)
+        
+        # Log visual features
+        self._log_visual_features(visual_features, video_path)
         
         update_progress("Extracting transcript", 0.5)
         # Extract audio for transcript
@@ -196,6 +315,9 @@ class ViralClipExtractor:
             # Generate reason
             clip['reason'] = self._generate_reason(clip, domain)
         
+        # Log final clips
+        self._log_final_clips(final_clips, domain)
+        
         update_progress("Complete", 1.0)
         
         elapsed_time = time.time() - start_time
@@ -215,6 +337,38 @@ class ViralClipExtractor:
         }
         
         return result
+    
+    def _log_final_clips(self, final_clips, domain):
+        """Log final extracted clips"""
+        self.logger.info('')
+        self.logger.info('=' * 80)
+        self.logger.info('FINAL VIRAL CLIPS EXTRACTION SUMMARY')
+        self.logger.info('=' * 80)
+        self.logger.info(f'Domain: {domain}')
+        self.logger.info(f'Total clips generated: {len(final_clips)}')
+        self.logger.info('')
+        
+        for clip in final_clips:
+            self.logger.info(f'CLIP #{clip.get("index", "?")}')
+            self.logger.info('-' * 80)
+            self.logger.info(f'  Time: {clip.get("start", 0):.2f}s - {clip.get("end", 0):.2f}s')
+            self.logger.info(f'  Duration: {clip.get("duration", 0):.2f}s')
+            self.logger.info(f'  Viral Score: {clip.get("score", 0):.4f}')
+            self.logger.info(f'  Quality Score: {clip.get("quality_score", 0):.4f}')
+            self.logger.info(f'  Reason: {clip.get("reason", "N/A")}')
+            
+            text = clip.get('text', '')
+            if text:
+                # Truncate long text for log
+                if len(text) > 100:
+                    text = text[:100] + '...'
+                self.logger.info(f'  Text: "{text}"')
+            self.logger.info('')
+        
+        self.logger.info('=' * 80)
+        self.logger.info('✓ CLIP EXTRACTION COMPLETE')
+        self.logger.info(f'✓ Log saved to: {self.log_file}')
+        self.logger.info('=' * 80)
     
     def _generate_reason(self, clip, domain):
         """Generate human-readable reason for clip selection"""

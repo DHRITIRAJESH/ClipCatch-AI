@@ -261,6 +261,49 @@ function displayResults(clips) {
     console.log('Is array?', Array.isArray(clips));
     console.log('Length:', clips ? clips.length : 'clips is null/undefined');
     
+    // Add log download button if available
+    const logButtonContainer = document.createElement('div');
+    logButtonContainer.style.textAlign = 'center';
+    logButtonContainer.style.marginBottom = '2rem';
+    logButtonContainer.style.padding = '1rem';
+    logButtonContainer.style.backgroundColor = '#f0f4f8';
+    logButtonContainer.style.borderRadius = '8px';
+    logButtonContainer.innerHTML = `
+        <button id="downloadLogBtn" style="
+            padding: 0.75rem 1.5rem;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 1rem;
+            font-weight: 500;
+            transition: all 0.3s ease;
+            display: inline-flex;
+            align-items: center;
+            gap: 0.5rem;
+        ">
+            <i class="fas fa-file-download"></i> Download Visual Features Log
+        </button>
+    `;
+    clipsGrid.parentElement.insertBefore(logButtonContainer, clipsGrid);
+    
+    // Attach log download listener
+    const logBtn = document.getElementById('downloadLogBtn');
+    if (logBtn) {
+        logBtn.addEventListener('click', () => {
+            downloadLog(currentJobId);
+        });
+        logBtn.addEventListener('mouseover', () => {
+            logBtn.style.transform = 'translateY(-2px)';
+            logBtn.style.boxShadow = '0 8px 16px rgba(102, 126, 234, 0.4)';
+        });
+        logBtn.addEventListener('mouseout', () => {
+            logBtn.style.transform = 'translateY(0)';
+            logBtn.style.boxShadow = 'none';
+        });
+    }
+    
     // Validate clips
     if (!clips || !Array.isArray(clips) || clips.length === 0) {
         clipsGrid.innerHTML = '<p style="color: #999; text-align: center; padding: 2rem;">No clips generated. Try adjusting your settings.</p>';
@@ -462,6 +505,32 @@ async function downloadClip(jobId, clipFilename) {
         showNotification(`${clipFilename} downloaded successfully!`, 'success');
     } catch (error) {
         showNotification('Download failed!', 'error');
+        console.error('Download error:', error);
+    }
+}
+
+// Download analysis log
+async function downloadLog(jobId) {
+    try {
+        showNotification('Preparing visual features log for download...', 'info');
+        
+        const response = await fetch(`${API_URL}/download-log/${jobId}`);
+        
+        if (!response.ok) throw new Error('Log download failed');
+        
+        const blob = await response.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `visual_features_${jobId}.log`;
+        document.body.appendChild(a);
+        a.click();
+        window.URL.revokeObjectURL(url);
+        document.body.removeChild(a);
+        
+        showNotification('Visual features log downloaded successfully!', 'success');
+    } catch (error) {
+        showNotification('Log download failed!', 'error');
         console.error('Download error:', error);
     }
 }
