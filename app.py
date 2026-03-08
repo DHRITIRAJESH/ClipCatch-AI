@@ -3,11 +3,14 @@ from flask_cors import CORS
 import os, uuid, time, threading, subprocess, tempfile, json
 import numpy as np
 import joblib
+import logging
+from pathlib import Path
+from datetime import datetime
 from sentence_transformers import SentenceTransformer
 # Temporarily disable librosa/cv2 to avoid soxr import issues
-# import librosa
-# import soundfile as sf
-# import cv2
+import librosa
+import soundfile as sf
+import cv2
 
 app = Flask(__name__, static_folder='.')
 CORS(app)
@@ -24,6 +27,43 @@ app.config['OUTPUT_FOLDER'] = OUTPUT_FOLDER
 app.config['MAX_CONTENT_LENGTH'] = 500 * 1024 * 1024
 
 analysis_progress = {}
+
+def setup_analysis_logger(job_id):
+    """Setup logger for analysis job"""
+    log_dir = os.path.join(OUTPUT_FOLDER, job_id)
+    os.makedirs(log_dir, exist_ok=True)
+    
+    log_file = os.path.join(log_dir, 'visual_features.log')
+    
+    logger = logging.getLogger(f'analysis_{job_id}')
+    logger.setLevel(logging.DEBUG)
+    
+    # Clear existing handlers
+    for handler in logger.handlers[:]:
+        logger.removeHandler(handler)
+    
+    # File handler
+    fh = logging.FileHandler(log_file, mode='w', encoding='utf-8')
+    fh.setLevel(logging.DEBUG)
+    
+    # Console handler
+    ch = logging.StreamHandler()
+    ch.setLevel(logging.INFO)
+    
+    # Formatter
+    formatter = logging.Formatter(
+        '%(asctime)s - %(levelname)s - %(message)s',
+        datefmt='%Y-%m-%d %H:%M:%S'
+    )
+    
+    fh.setFormatter(formatter)
+    ch.setFormatter(formatter)
+    
+    logger.addHandler(fh)
+    logger.addHandler(ch)
+    
+    return logger, log_file
+
 
 try:
     print(f'Loading ML model bundle from {MODEL_PATH}...')
@@ -339,18 +379,46 @@ def generate_clips_with_ffmpeg(video_path, segments, output_folder):
 
 def analyze_video_async(job_id, video_path, config):
     try:
+        # Setup logger for this analysis job
+        logger, log_file = setup_analysis_logger(job_id)
+        
+        logger.info('=' * 80)
+        logger.info('CLIPCATCH AI - VIRAL CLIP ANALYSIS LOG')
+        logger.info('=' * 80)
+        logger.info(f'Timestamp: {datetime.now().isoformat()}')
+        logger.info(f'Job ID: {job_id}')
+        logger.info(f'Video Path: {video_path}')
+        logger.info(f'Video File Size: {os.path.getsize(video_path) / (1024*1024):.2f} MB')
+        logger.info('')
+        
         print(f'Starting analysis for job {job_id}')
+        logger.info(f'Starting analysis for job {job_id}')
         analysis_progress[job_id] = {'progress': 0, 'status': 'Starting...'}
         
+        logger.info('STAGE 1: Getting Video Information')
+        logger.info('-' * 80)
         duration = get_video_duration(video_path)
+        logger.info(f'  Video Duration: {duration:.2f} seconds')
         if duration == 0:
             duration = 120
+            logger.warning(f'  Duration detection failed, using default: {duration}s')
         
         segment_duration = config.get('segment_duration', 5)
         clip_count = config.get('clip_count', 3)
+        logger.info(f'  Segment Duration: {segment_duration}s')
+        logger.info(f'  Requested Clips: {clip_count}')
+        logger.info('')
         
+        logger.info('STAGE 2: Checking Dependencies')
+        logger.info('-' * 80)
         has_ffmpeg = check_ffmpeg()
+        logger.info(f'  FFmpeg Available: {has_ffmpeg}')
         has_model = MODEL_AVAILABLE and rf is not None and scaler is not None and embed_model is not None
+        logger.info(f'  ML Model Available: {has_model}')
+        logger.info('')
+        
+        logger.info('STAGE 3: Analyzing Segments')
+        logger.info('-' * 80)
         
         analysis_progress[job_id] = {'progress': 50, 'status': 'Analyzing segments...'}
         
@@ -363,7 +431,15 @@ def analyze_video_async(job_id, video_path, config):
         max_segments = 200
         actual_step = max(step, int(end_range / max_segments))
         
+        logger.info(f'  Total analyzed: {int((end_range / actual_step))} segments')
+        logger.info('')
+        
         analysis_progress[job_id] = {'progress': 70, 'status': 'Scoring segments with ML model...'}
+        
+        logger.info('STAGE 4: Scoring Segments with ML Model')
+        logger.info('-' * 80)
+        
+        scored_segments = []
         
         for start_time in range(0, end_range, actual_step):
             if has_model:
@@ -389,7 +465,7 @@ def analyze_video_async(job_id, video_path, config):
                 text = templates[text_index]
                 
                 # Extract features with REAL audio/visual analysis
-                print(f'Analyzing segment at {start_time}s with audio+visual features...')
+                logger.debug(f'Analyzing segment at {start_time}s with audio+visual features...')
                 features = extract_segment_features(
                     text, 
                     duration=segment_duration,
@@ -399,17 +475,13 @@ def analyze_video_async(job_id, video_path, config):
                 
                 try:
                     # Scale features and predict
-                    print(f'  Features shape: {features.shape}, first 10: {features[:10]}')
+                    logger.debug(f'  Features shape: {features.shape}')
                     feat_scaled = scaler.transform([features])
-                    print(f'  Scaled features (first 10): {feat_scaled[0][:10]}')
                     score = float(rf.predict(feat_scaled)[0])
-                    print(f'  Raw predicted score: {score}')
                     score = min(100, max(0, score))
-                    print(f'  Final score for {start_time}s: {score}')
+                    logger.debug(f'  Final score for {start_time}s: {score}')
                 except Exception as e:
-                    print(f'Prediction error at {start_time}s: {e}')
-                    import traceback
-                    traceback.print_exc()
+                    logger.error(f'Prediction error at {start_time}s: {e}')
                     score = 50 + np.random.rand() * 30
             else:
                 score = 50 + np.random.rand() * 40
@@ -418,8 +490,29 @@ def analyze_video_async(job_id, video_path, config):
             score = min(100, score)
             
             segments.append({'start': start_time, 'duration': segment_duration, 'score': int(score), 'reason': 'ML model prediction' if has_model else 'Estimated viral potential'})
+            scored_segments.append((start_time, score))
         
+        logger.info(f'  Total segments scored: {len(segments)}')
+        
+        # Log top 10 scoring segments
+        logger.info('')
+        logger.info('  TOP 10 HIGHEST SCORING SEGMENTS:')
+        top_scored = sorted(scored_segments, key=lambda x: x[1], reverse=True)[:10]
+        for rank, (timestamp, score) in enumerate(top_scored, 1):
+            logger.info(f'    #{rank}: {timestamp:.2f}s - Score: {score:.2f}')
+        logger.info('')
+        
+        logger.info('STAGE 5: Selecting Best Clips')
+        logger.info('-' * 80)
         best_segments = sorted(segments, key=lambda x: x['score'], reverse=True)[:clip_count]
+        
+        logger.info(f'  Selected Top {len(best_segments)} Clips:')
+        for i, seg in enumerate(best_segments, 1):
+            logger.info(f'    Clip {i}: {seg["start"]:.2f}s - {seg["start"]+seg["duration"]:.2f}s (Score: {seg["score"]})')
+        logger.info('')
+        
+        logger.info('STAGE 6: Generating MP4 Clips')
+        logger.info('-' * 80)
         
         analysis_progress[job_id] = {'progress': 85, 'status': 'Generating clips...'}
         
@@ -428,19 +521,38 @@ def analyze_video_async(job_id, video_path, config):
         
         if has_ffmpeg:
             clips = generate_clips_with_ffmpeg(video_path, best_segments, output_folder)
+            logger.info(f'  Successfully generated {len(clips)} files with FFmpeg')
         else:
             clips = []
             for i, segment in enumerate(best_segments):
                 clips.append({'index': i+1, 'file': None, 'start': segment['start'], 'end': segment['start']+segment['duration'], 'duration': segment['duration'], 'score': segment['score'], 'reason': segment['reason'] + ' (FFmpeg required)'})
+            logger.warning('  FFmpeg not available - generated metadata only')
+        
+        for clip in clips:
+            if clip.get('file'):
+                file_size = os.path.getsize(os.path.join(output_folder, clip['file'])) / (1024*1024)
+                logger.info(f'    - {clip["file"]} ({file_size:.2f} MB)')
+        logger.info('')
+        
+        logger.info('=' * 80)
+        logger.info('ANALYSIS COMPLETE')
+        logger.info('=' * 80)
+        logger.info(f'Total Clips Generated: {len(clips)}')
+        logger.info(f'Log File: {log_file}')
+        logger.info('')
         
         analysis_progress[job_id] = {'progress': 100, 'status': 'Complete', 'clips': clips}
         print(f'Analysis complete for job {job_id}')
-        print(f'Generated {len(clips)} clips: {clips}')  # Debug: show clips data
+        logger.info(f'Analysis complete for job {job_id}')
         
     except Exception as e:
         print(f'Analysis failed: {e}')
         import traceback
-        traceback.print_exc()  # Debug: show full error
+        error_trace = traceback.format_exc()
+        if 'logger' in locals():
+            logger.error(f'Analysis failed: {e}')
+            logger.error(error_trace)
+        print(error_trace)
         analysis_progress[job_id] = {'progress': 0, 'status': f'Error: {str(e)}', 'error': str(e)}
 
 @app.route('/')
@@ -497,7 +609,15 @@ def analyze():
 @app.route('/api/progress/<job_id>', methods=['GET'])
 def get_progress(job_id):
     if job_id in analysis_progress:
-        return jsonify(analysis_progress[job_id])
+        result = analysis_progress[job_id].copy()
+        # Add log file path to response
+        log_file = os.path.join(app.config['OUTPUT_FOLDER'], job_id, 'visual_features.log')
+        if os.path.exists(log_file):
+            result['log_file'] = f'/api/download-log/{job_id}'
+            result['log_exists'] = True
+        else:
+            result['log_exists'] = False
+        return jsonify(result)
     return jsonify({'progress': 0, 'status': 'Not found'}), 404
 
 @app.route('/api/download/<job_id>/<clip_name>', methods=['GET'])
@@ -507,6 +627,20 @@ def download_clip(job_id, clip_name):
         return send_from_directory(output_folder, clip_name, as_attachment=True)
     except:
         return jsonify({'error': 'Clip not found'}), 404
+
+@app.route('/api/download-log/<job_id>', methods=['GET'])
+def download_log(job_id):
+    """Download the visual features log for a specific job"""
+    try:
+        output_folder = os.path.join(app.config['OUTPUT_FOLDER'], job_id)
+        log_file = os.path.join(output_folder, 'visual_features.log')
+        
+        if not os.path.exists(log_file):
+            return jsonify({'error': 'Log file not found'}), 404
+        
+        return send_from_directory(output_folder, 'visual_features.log', as_attachment=True)
+    except Exception as e:
+        return jsonify({'error': f'Failed to download log: {str(e)}'}), 404
 
 @app.route('/api/cleanup/<job_id>', methods=['DELETE'])
 def cleanup(job_id):
